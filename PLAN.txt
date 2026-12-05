@@ -1,0 +1,264 @@
+# sisakulint Online: deterministic exploitation, proven fixes, and Satori reporting
+
+## Summary
+
+Fork `gh-intel/sisakulint` as `satoridev01/sisakulint`—the earlier
+`GitSpector` rename is discarded. Keep `main` identical to upstream and
+implement the product on `satori-online`, with this plan saved as root
+`PLAN.txt`.
+
+Preserve sisakulint’s strong existing foundation:
+
+- 35 security rules, 15 quality rules, and 79 finding kinds.
+- Stable semantic fingerprints, evidence paths, call paths, facts, certainty,
+  and CST edits.
+- 1,130 attack-value fixtures across 24 rules, 701 attack narratives, and 107
+  advisory cases.
+- 15 existing fix operators across 12 rules.
+- A deterministic Bash/runner harness currently exercising four injection
+  families.
+
+Extend it with hybrid verification, proof-tested fixes, abstract recipe
+evolution, repository discovery, releases, and Satori integration. `sisakulint
+online` will publish only findings that have both causal exploit proof and a
+proven deterministic fix.
+
+## Implementation
+
+### 1. Fork, compatibility, and CLI
+
+- Create `satoridev01/sisakulint`, add `upstream=gh-intel/sisakulint`, and keep
+  `main` fast-forward synchronized with upstream.
+- Create `satori-online` from `main`; releases and recipe promotions target
+  this branch.
+- Retain the module path, packages, existing CLI, JSON v0, and `sisakulint
+  --online`, where the flag continues to mean “resolve facts through GitHub.”
+- Dispatch only a first positional `online` to the new controller. A literal
+  path named `online` remains scannable after `--`.
+- Add verification flags to the existing scanner:
+  - `--verify=best-effort|strict`
+  - `--prove-fixes`, which requires verification, works in an isolated copy,
+    emits diffs, and never mutates the checkout.
+  - Preserve current `--fix` and `--fix=review`; reject combining them with
+    `--prove-fixes`.
+- Treat Linux as the canonical verification platform. macOS remains supported
+  for ordinary scanning, but cannot promote recipes because upstream’s Bash
+  sandbox and invalid-filename tests already exhibit OS-dependent behavior.
+
+### 2. Production verification harness
+
+Promote `actions/internal/attackrun` from a fixture-only helper into a
+production verifier without duplicating sisakulint’s analysis.
+
+For each finding, build an `AttackPlan` from:
+
+- Rule and finding-kind IDs.
+- Finding arguments, event, actor, shell, workflow/job/step context.
+- Evidence and call paths.
+- Resolved facts and conditions.
+- A matched abstract exploit recipe.
+
+Use three verification tiers:
+
+1. **Local model execution:** extend the current runner substitution,
+   attacker-event model, file-command parsing, and negative controls.
+2. **Container sandbox:** execute required shell/action behavior with an empty
+   environment, canary credentials, allowlisted networking, resource limits,
+   no host mounts, and no Docker socket.
+3. **GitHub lab:** when GitHub platform behavior is essential, generate a
+   privacy-scrubbed minimal reproducer in the private
+   `satoridev01/sisakulint-lab` repository. Require `SISAKULINT_LAB_REPO` and a
+   separately scoped `SISAKULINT_LAB_TOKEN`; never upload customer code, names,
+   secrets, or full workflows.
+
+Expand causal markers beyond stdout and file commands to cover:
+
+- Command and argument injection.
+- Environment, output, path, and deprecated workflow-command injection.
+- Request forgery and secret exfiltration through a controlled callback.
+- Secret/log/artifact exposure using canary credentials.
+- Artifact and cache poisoning using isolated producer/consumer controls.
+- Gate bypasses, mutable refs, and untrusted checkout using attacker/control
+  event pairs.
+- Token-permission effects against lab-only canary resources.
+- Other rules only where a deterministic, security-relevant effect can be
+  demonstrated.
+
+Classify every security finding kind as `local`, `container`, `github-lab`, or
+`static-only`, with an explicit reason. Quality rules remain static-only. AI
+prompt-injection findings cannot become verified merely because a mock agent
+follows a prompt.
+
+A finding is `verified` only when:
+
+- The attack causes the expected canary effect.
+- A negative or match-none control does not.
+- The effect is bound to the finding’s planned evidence/sink.
+- Restoration and repetition reproduce the same differential.
+
+Failures, timeouts, HTTP errors, static reachability, or advisory presence
+alone never count as exploit proof.
+
+### 3. Proven fixes
+
+Reuse the existing CST fix engine and its 15 compiled operators. Add new
+operators only as reviewed Go code; recipes may select and parameterize
+operators but cannot execute code or provide arbitrary edits.
+
+For every proposed fix, run the proof sandwich:
+
+1. Reproduce the exploit.
+2. Apply only the selected finding’s edit in an isolated worktree.
+3. Parse all affected workflows and rerun the complete rule set.
+4. Run relevant positive, negative, and behavioral controls.
+5. Confirm the exploit no longer produces the canary effect.
+6. Confirm legitimate behavior still works.
+7. Restore the vulnerable tree and reproduce the exploit again.
+
+Produce `proven`, `rejected`, or `skipped`. Only `proven` fixes receive a
+complete unified diff suitable for a Satori PR. Existing review-safety metadata
+remains visible; verification does not silently reclassify an operator as
+universally safe.
+
+### 4. Recipe corpus and evolution
+
+Add versioned, tracked corpora:
+
+- `corpus/exploit-recipes`
+- `corpus/fix-recipes`
+- `corpus/detection-guidance`
+
+Seed exploit recipes from the existing attack-value fixtures and advisory
+examples. Seed fix recipes from current finding-kind-to-fix-kind mappings and
+their tests.
+
+Recipes match abstract properties—rule, finding kind, event class, actor
+capability, shell/data shape, evidence shape, and operator preconditions.
+Reject repository names, paths, payload canaries, credentials, responses, or
+customer identifiers through privacy lint.
+
+Use the lifecycle:
+
+`guidance → candidate → stable → quarantined`
+
+Promotion requires:
+
+- Schema and privacy validation.
+- Positive and negative fixture coverage.
+- Exploit-before/fix-after proof.
+- Peer review.
+- Success on at least two independent repository shapes.
+- A repository-level holdout.
+- No regression in stable recipes or upstream tests.
+
+Stable recipe-only promotions may commit directly to `satori-online` using
+`satoridev01`, an atomic branch lease, and a promotion attestation. Scanner
+logic and compiled exploit/fix operators always require normal code review.
+
+### 5. Online controller and Satori
+
+Implement `sisakulint online` in Go so releases remain standalone binaries.
+Support:
+
+- `--since`, including `--since 72h`
+- `--repos-file`
+- `--parallel-static` and `--parallel-verify`
+- `--run-dir`, `--resume`, and durable append-only state
+- `--local-only`, `--no-evolve`, `--preflight`, and `--estimate`
+- `--satori-profile`, defaulting to `SATORI_PROFILE` or `default`
+
+Discovery uses `GITHUB_TOKENS`, `GITHUB_TOKEN`, a private token file, or
+authenticated `gh`. It finds recently updated repositories containing GitHub
+Actions, scans remotely first, deduplicates by repository/commit/fingerprint,
+and materializes only candidates needing verification or fixes.
+
+Store exact replays and evidence privately under the run directory with
+restrictive permissions. Keep promoted recipes abstract and public.
+
+For Satori:
+
+- Replace the obsolete `code/github/sisakulint.yml`, which currently downloads
+  an unrelated old fork.
+- Download the latest checksummed release from `satoridev01/sisakulint`.
+- Run `sisakulint --online --format json --verify=strict --prove-fixes`.
+- Add a structured `sisakulint` findings parser and identity function.
+- Map exploit proof to Satori verification and the proven unified diff to
+  Satori fix/PR data.
+- Preserve unverified and verified-without-fix results in private run artifacts;
+  `sisakulint online` syncs only `verified + proven fix`.
+- Satori CI jobs use local/container verification only. GitHub-lab validation
+  runs from trusted infrastructure such as PGX.
+
+## Public report and release interfaces
+
+Add `sisakulint/report/v1` when verification is requested; ordinary scans
+continue emitting v0.
+
+Each v1 finding retains all v0 fields and adds:
+
+```text
+verification:
+  outcome: verified | not_reproduced | skipped
+  tier: local | container | github_lab
+  strategy
+  recipe_id
+  reason
+  controls
+  reproduction
+  evidence_safety
+
+validated_fix:
+  outcome: proven | rejected | skipped
+  operator
+  recipe_id
+  strategy
+  diff
+  validation
+```
+
+Sensitive stdout, responses, tokens, and environment data are excluded unless
+explicitly classified as bounded canary-only evidence.
+
+Create release automation from `satori-online`:
+
+- Tags use `satori-vX.Y.Z` to avoid upstream tag collisions.
+- Publish Linux x86-64 and arm64 standalone binaries, SHA-256 files, SBOM, and
+  provenance.
+- Do not update upstream’s Homebrew tap.
+- Mark a release latest only after Linux regression, holdout, privacy, lab, and
+  Satori round-trip gates pass.
+
+## Validation and acceptance
+
+- Run the complete upstream suite unchanged on Linux.
+- Backtest every recipe against positive, negative, inconclusive, undetected,
+  and advisory fixtures.
+- Require every causal security finding kind to have a verifier or a documented
+  static-only exclusion.
+- Require zero false `verified` or `proven` publications in the frozen negative
+  corpus.
+- Demonstrate at least five independent real-world `verified + proven fix`
+  findings across at least three repositories before the first release.
+- Compare baseline static scanning, exploit-only, fix-only, and exploit+fix
+  configurations.
+- Record verified findings/hour, proven fixes/hour, time-to-proof, time-to-fix,
+  API calls, GitHub Actions minutes, sandbox failures, p50/p95 runtime, recipe
+  attribution, and regressions.
+- Verify ordinary scans remain performance-compatible and JSON-v0-compatible.
+- Complete an end-to-end test: latest release → Satori playbook → parsed
+  verified issue → applicable PR diff.
+- Confirm `main` equals upstream, `satori-online` contains `PLAN.txt`, and direct
+  automated commits modify recipe data only.
+
+## Assumptions
+
+- Apache-2.0 licensing permits the fork and reuse of JSSpector’s
+  orchestration/governance concepts.
+- The corrected repository name is `satoridev01/sisakulint`; no GitSpector
+  rename or binary is created.
+- Hybrid verification uses a dedicated private lab with canaries, never
+  customer repositories or production credentials.
+- “All causal rules” allows explicit static-only exclusions where deterministic
+  exploitation would be dishonest or unsafe.
+- Satori publication requires both causal verification and a proven fix, as
+  selected.
